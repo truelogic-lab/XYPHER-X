@@ -5,6 +5,7 @@ import figlet from 'figlet';
 import gradient from 'gradient-string';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import settings from './settings.js';
 import {
   createSession,
@@ -20,14 +21,60 @@ process.on('uncaughtException', (err) => console.error(chalk.red('💥 Uncaught:
 process.on('unhandledRejection', (err) => console.error(chalk.red('⚠️ Unhandled:'), err?.message || err));
 
 const app = express();
-app.use(express.json());
-app.use(cors({ origin: '*' }));
+app.use(express.json({ limit: '32kb' }));
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || settings.corsOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin not allowed'));
+  }
+}));
+
+const apiRequests = new Map();
+
+function apiRateLimit(req, res, next) {
+  const key = req.ip;
+  const now = Date.now();
+  const record = apiRequests.get(key) || { count: 0, reset: now + 60000 };
+
+  if (now > record.reset) {
+    record.count = 0;
+    record.reset = now + 60000;
+  }
+
+  record.count++;
+  apiRequests.set(key, record);
+
+  if (record.count > 60) {
+    return res.status(429).json({ error: 'Too many requests. Try again later.' });
+  }
+
+  next();
+}
+
+app.use(['/connect', '/status', '/sessions', '/disconnect'], apiRateLimit);
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, value] of apiRequests) {
+    if (now > value.reset) apiRequests.delete(key);
+  }
+}, 60000).unref();
 
 const pairingLocks = new Map();
 
 function requireApiKey(req, res, next) {
   const key = req.headers['x-api-key'];
-  if (key !== settings.apiKey) return res.status(401).json({ error: 'Unauthorized' });
+
+  if (
+    typeof key !== 'string' ||
+    key.length !== settings.apiKey.length ||
+    !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(settings.apiKey))
+  ) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
   next();
 }
 
@@ -74,7 +121,7 @@ app.post('/connect', requireApiKey, async (req, res) => {
       pairingLocks.delete(cleanPhone);
       try { await removeSession(cleanPhone); } catch {}
     }
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -108,7 +155,6 @@ async function bootstrap() {
   console.log(gradient.pastel.multiline(bannerText));
   console.log(chalk.gray('  ───────────────────────────────────────────────────'));
   console.log(chalk.white(`  🤖 Bot Name  : `) + chalk.cyan(settings.botName));
-  console.log(chalk.white(`  🔑 API Key   : `) + chalk.yellow(settings.apiKey));
   console.log(chalk.white(`  🔧 Prefix    : `) + chalk.green(settings.prefix));
   console.log(chalk.gray('  ───────────────────────────────────────────────────\n'));
   

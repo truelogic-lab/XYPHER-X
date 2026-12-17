@@ -1,15 +1,51 @@
+import { requireGroupAdmin } from '../lib/group-guard.js';
+
 export default {
   execute: async ({ sock, m, from }) => {
-    if (!from.endsWith('@g.us')) return sock.sendMessage(from, { text: '❌ Groups only.' }, { quoted: m });
-    const metadata = await sock.groupMetadata(from);
-    const botId = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-    const toKick = metadata.participants.filter(p => p.id !== botId && p.admin === null).map(p => p.id);
-    if (!toKick.length) return sock.sendMessage(from, { text: '❌ No members to kick.' }, { quoted: m });
-    
-    await sock.sendMessage(from, { text: `⚠️ Kicking ${toKick.length} members...` });
-    for (const target of toKick) {
-      await sock.groupParticipantsUpdate(from, [target], 'remove').catch(() => {});
-      await new Promise(r => setTimeout(r, 500)); // delay to avoid ban
+    const metadata = await requireGroupAdmin(sock, m, from);
+    if (!metadata) return;
+
+    const botNumber = sock.user.id.split('@')[0].split(':')[0];
+
+    const toKick = metadata.participants.filter(p => {
+      const ids = [p.id, p.lid, p.phoneNumber].filter(Boolean);
+      const isBot = ids.some(id =>
+        id.split('@')[0].split(':')[0] === botNumber
+      );
+
+      return !isBot && !p.admin;
+    });
+
+    if (!toKick.length) {
+      return sock.sendMessage(from, {
+        text: '❌ No removable members found.'
+      }, { quoted: m });
     }
-  },
+
+    await sock.sendMessage(from, {
+      text: `⚠️ Starting removal of ${toKick.length} ordinary members.`
+    }, { quoted: m });
+
+    let removed = 0;
+    let failed = 0;
+
+    for (const participant of toKick) {
+      try {
+        await sock.groupParticipantsUpdate(
+          from,
+          [participant.id],
+          'remove'
+        );
+        removed++;
+      } catch {
+        failed++;
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+
+    await sock.sendMessage(from, {
+      text: `✅ Finished.\nRemoved: ${removed}\nFailed: ${failed}`
+    });
+  }
 };

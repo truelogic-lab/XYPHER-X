@@ -1,32 +1,53 @@
+import { requireGroupAdmin } from '../lib/group-guard.js';
+
 export default {
   execute: async ({ sock, m, from, args }) => {
-    if (!from.endsWith('@g.us')) return sock.sendMessage(from, { text: '❌ Groups only.' }, { quoted: m });
-    let target = m.message.extendedTextMessage?.contextInfo?.participant || (args[0] ? args[0].replace(/\D/g, '') + '@s.whatsapp.net' : null);
-    if (!target) return sock.sendMessage(from, { text: '❌ Tag someone.' }, { quoted: m });
+    const metadata = await requireGroupAdmin(sock, m, from);
+    if (!metadata) return;
+
+    const target =
+      m.message?.extendedTextMessage?.contextInfo?.participant ||
+      (args[0] ? args[0].replace(/\D/g, '') + '@s.whatsapp.net' : null);
+
+    if (!target) {
+      return sock.sendMessage(from, {
+        text: '❌ Tag someone or provide their number.'
+      }, { quoted: m });
+    }
+
+    const number = target.split('@')[0].split(':')[0];
+
+    const participant = metadata.participants.find(p => {
+      const ids = [p.id, p.lid, p.phoneNumber].filter(Boolean);
+      return ids.some(id =>
+        id === target || id.split('@')[0].split(':')[0] === number
+      );
+    });
+
+    if (!participant) {
+      return sock.sendMessage(from, {
+        text: '❌ Member not found in this group.'
+      }, { quoted: m });
+    }
+
+    if (participant.admin) {
+      return sock.sendMessage(from, {
+        text: '❌ This member is already an admin.'
+      }, { quoted: m });
+    }
 
     try {
-      const metadata = await sock.groupMetadata(from);
-      const participant = metadata.participants.find(p => p.id === target || p.lid === target);
-      
-      let cleanNumber;
-      if (participant) {
-        const rawId = participant.phoneNumber || participant.id; 
-        cleanNumber = rawId.split('@')[0].split(':')[0];
-      } else {
-        cleanNumber = target.split('@')[0].split(':')[0];
-      }
-      
-      const jid = `${cleanNumber}@s.whatsapp.net`;
+      await sock.groupParticipantsUpdate(from, [participant.id], 'promote');
 
-      await sock.groupParticipantsUpdate(from, [jid], 'promote');
-      await sock.sendMessage(from, { text: `👑 Promoted @${cleanNumber} to Admin.`, mentions: [jid] }, { quoted: m });
-    } catch (e) {
-      console.error("Promote error:", e);
-      if (e.message.includes('403') || e.message.includes('not-authorized')) {
-        await sock.sendMessage(from, { text: `❌ I am *not an admin*.` }, { quoted: m });
-      } else {
-        await sock.sendMessage(from, { text: `❌ Failed: ${e.message}` }, { quoted: m });
-      }
+      await sock.sendMessage(from, {
+        text: `👑 Promoted @${number} to group admin.`,
+        mentions: [participant.id]
+      }, { quoted: m });
+    } catch (error) {
+      console.error('[PROMOTE]', error.message);
+      await sock.sendMessage(from, {
+        text: '❌ Failed to promote this member.'
+      }, { quoted: m });
     }
-  },
+  }
 };

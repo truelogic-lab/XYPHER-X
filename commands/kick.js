@@ -1,40 +1,53 @@
+import { requireGroupAdmin } from '../lib/group-guard.js';
+
 export default {
   execute: async ({ sock, m, from, args }) => {
-    if (!from.endsWith('@g.us')) return sock.sendMessage(from, { text: '❌ Groups only.' }, { quoted: m });
-    
-    let target = m.message.extendedTextMessage?.contextInfo?.participant || (args[0] ? args[0].replace(/\D/g, '') + '@s.whatsapp.net' : null);
-    if (!target) return sock.sendMessage(from, { text: '❌ Tag someone.' }, { quoted: m });
+    const metadata = await requireGroupAdmin(sock, m, from);
+    if (!metadata) return;
+
+    const target =
+      m.message?.extendedTextMessage?.contextInfo?.participant ||
+      (args[0] ? args[0].replace(/\D/g, '') + '@s.whatsapp.net' : null);
+
+    if (!target) {
+      return sock.sendMessage(from, {
+        text: '❌ Tag someone or provide their number.'
+      }, { quoted: m });
+    }
+
+    const number = target.split('@')[0].split(':')[0];
+
+    const participant = metadata.participants.find(p => {
+      const ids = [p.id, p.lid, p.phoneNumber].filter(Boolean);
+      return ids.some(id =>
+        id === target || id.split('@')[0].split(':')[0] === number
+      );
+    });
+
+    if (!participant) {
+      return sock.sendMessage(from, {
+        text: '❌ That member was not found in this group.'
+      }, { quoted: m });
+    }
+
+    if (participant.admin) {
+      return sock.sendMessage(from, {
+        text: '❌ You cannot kick a group admin or creator.'
+      }, { quoted: m });
+    }
 
     try {
-      const metadata = await sock.groupMetadata(from);
-      
-      // 🔍 FIND USER & EXTRACT REAL PHONE NUMBER
-      const participant = metadata.participants.find(p => p.id === target || p.lid === target);
-      
-      let cleanNumber;
-      if (participant) {
-        // Use phoneNumber if it exists, otherwise use id
-        const rawId = participant.phoneNumber || participant.id; 
-        cleanNumber = rawId.split('@')[0].split(':')[0]; // Extract only the digits
-      } else {
-        cleanNumber = target.split('@')[0].split(':')[0];
-      }
-      
-      const jid = `${cleanNumber}@s.whatsapp.net`; // Force standard format
+      await sock.groupParticipantsUpdate(from, [participant.id], 'remove');
 
-      if (participant?.admin === 'superadmin') return sock.sendMessage(from, { text: '❌ I cannot kick the Group Creator.' }, { quoted: m });
-      if (participant?.admin === 'admin') return sock.sendMessage(from, { text: '❌ I cannot kick another Admin.' }, { quoted: m });
-
-      // Use the clean JID to kick
-      await sock.groupParticipantsUpdate(from, [jid], 'remove');
-      await sock.sendMessage(from, { text: `✅ Kicked @${cleanNumber} from the group.`, mentions: [jid] }, { quoted: m });
-    } catch (e) {
-      console.error("Kick error:", e);
-      if (e.message.includes('403') || e.message.includes('not-authorized')) {
-        await sock.sendMessage(from, { text: `❌ I am *not an admin*.` }, { quoted: m });
-      } else {
-        await sock.sendMessage(from, { text: `❌ Failed to kick: ${e.message}` }, { quoted: m });
-      }
+      await sock.sendMessage(from, {
+        text: `✅ Kicked @${number} from the group.`,
+        mentions: [participant.id]
+      }, { quoted: m });
+    } catch (error) {
+      console.error('[KICK]', error.message);
+      await sock.sendMessage(from, {
+        text: '❌ Failed to remove that member. Check the bot permissions.'
+      }, { quoted: m });
     }
-  },
+  }
 };
