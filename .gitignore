@@ -9,3 +9,7 @@ npm-debug.log*
 coverage/
 tmp/
 temp/
+
+# Private runtime data
+session_data/
+data/*.json
